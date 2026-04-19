@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>MGST Admin</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+      input, select, button { padding: 8px; border: 1px solid #ccc; border-radius: 6px; }
+      button { cursor: pointer; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { border-bottom: 1px solid #eee; padding: 8px; font-size: 13px; text-align: left; }
+      .muted { color: #666; font-size: 12px; }
+      .right { margin-left: auto; }
+      .pill { background: #f5f5f5; border-radius: 999px; padding: 3px 8px; font-size: 12px; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h2>MGST - DS Khách hàng (Index mode)</h2>
+
+      <div class="card">
+        <div class="row">
+          <input id="q" placeholder="Tìm tên / SĐT / mã KH" style="min-width:280px" />
+          <input id="app" placeholder="App" />
+          <input id="staff" placeholder="Nhân viên" />
+          <input id="status" placeholder="Trạng thái" />
+          <button onclick="loadData(1)">Tải dữ liệu</button>
+          <button onclick="rebuildIndex()">Rebuild index</button>
+          <span id="loading" class="muted right">Sẵn sàng.</span>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <div class="row"><b>DS khách hàng</b><span class="pill" id="totalPill">0</span></div>
+          <div style="overflow:auto">
+            <table id="tbl">
+              <thead>
+                <tr>
+                  <th>Mã KH</th><th>Tên KH</th><th>SĐT</th><th>App</th><th>Trạng thái</th><th>NV</th><th>Phát sinh</th><th>Giá lương</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <button onclick="prevPage()">Trước</button>
+            <span id="pageInfo" class="muted">Trang 1</span>
+            <button onclick="nextPage()">Sau</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <b>Giá app theo mốc thời gian</b>
+            <div class="row" style="margin-top:8px">
+              <input id="priceApp" placeholder="Tên app" />
+              <input id="priceValue" type="number" placeholder="Giá" />
+              <input id="effectiveFrom" type="datetime-local" />
+              <button onclick="savePrice()">Lưu giá</button>
+            </div>
+            <div class="muted" style="margin-top:8px">Khi đổi giá, index được rebuild để lương cập nhật đúng theo thời điểm phát sinh.</div>
+          </div>
+
+          <div class="card">
+            <b>Thống kê nhanh</b>
+            <pre id="stats" style="font-size:12px;white-space:pre-wrap;margin:8px 0 0"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let page = 1;
+      let pageSize = 50;
+      let total = 0;
+
+      function setLoading(msg) {
+        document.getElementById('loading').textContent = msg;
+      }
+
+      function getFilters() {
+        return {
+          q: document.getElementById('q').value || '',
+          app: document.getElementById('app').value || '',
+          staff: document.getElementById('staff').value || '',
+          status: document.getElementById('status').value || ''
+        };
+      }
+
+      function loadData(nextPageNo) {
+        page = nextPageNo || 1;
+        setLoading('Đang tải dữ liệu...');
+        const payload = Object.assign({ page, pageSize }, getFilters());
+
+        google.script.run
+          .withSuccessHandler(res => {
+            total = res.total || 0;
+            renderTable(res.data || []);
+            renderStats(res.stats || {});
+            document.getElementById('totalPill').textContent = total;
+            document.getElementById('pageInfo').textContent = `Trang ${res.page} • ${res.data.length}/${total}`;
+            setLoading(`Xong. Index v${(res.versions||{}).index || '-'} | Price v${(res.versions||{}).price || '-'}`);
+          })
+          .withFailureHandler(err => {
+            setLoading('Lỗi tải dữ liệu: ' + (err && err.message ? err.message : err));
+          })
+          .getKhachHangList(payload);
+      }
+
+      function renderTable(rows) {
+        const tbody = document.querySelector('#tbl tbody');
+        tbody.innerHTML = '';
+        rows.forEach(r => {
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td>${escapeHtml(r.customerId)}</td>
+            <td>${escapeHtml(r.customerName)}</td>
+            <td>${escapeHtml(r.phone)}</td>
+            <td>${escapeHtml(r.appName)}</td>
+            <td>${escapeHtml(r.status)}</td>
+            <td>${escapeHtml(r.staff)}</td>
+            <td>${formatDate(r.createdAt)}</td>
+            <td>${formatMoney(r.salaryPriceAtTime)}</td>
+          `;
+          tbody.appendChild(tr);
+        });
+      }
+
+      function renderStats(stats) {
+        document.getElementById('stats').textContent = JSON.stringify(stats, null, 2);
+      }
+
+      function rebuildIndex() {
+        setLoading('Đang rebuild index...');
+        google.script.run
+          .withSuccessHandler(() => loadData(1))
+          .withFailureHandler(err => setLoading('Lỗi rebuild: ' + (err.message || err)))
+          .rebuildKhachHangIndex();
+      }
+
+      function savePrice() {
+        const appName = document.getElementById('priceApp').value.trim();
+        const price = Number(document.getElementById('priceValue').value);
+        const effectiveFrom = document.getElementById('effectiveFrom').value;
+        if (!appName || Number.isNaN(price) || !effectiveFrom) {
+          alert('Vui lòng nhập đủ tên app, giá và thời điểm hiệu lực.');
+          return;
+        }
+
+        setLoading('Đang lưu giá app...');
+        google.script.run
+          .withSuccessHandler(() => {
+            setLoading('Lưu giá thành công. Đã cập nhật index.');
+            loadData(page);
+          })
+          .withFailureHandler(err => setLoading('Lỗi lưu giá: ' + (err.message || err)))
+          .addOrUpdateAppPrice({ appName, price, effectiveFrom, updatedBy: 'web' });
+      }
+
+      function prevPage() {
+        if (page > 1) loadData(page - 1);
+      }
+
+      function nextPage() {
+        if (page * pageSize < total) loadData(page + 1);
+      }
+
+      function escapeHtml(v) {
+        return String(v || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      }
+
+      function formatMoney(v) {
+        if (v === null || v === undefined || v === '') return '';
+        const n = Number(v);
+        if (Number.isNaN(n)) return v;
+        return n.toLocaleString('vi-VN');
+      }
+
+      function formatDate(v) {
+        if (!v) return '';
+        const d = new Date(v);
+        if (Number.isNaN(d.getTime())) return v;
+        return d.toLocaleString('vi-VN');
+      }
+
+      loadData(1);
+    </script>
+  </body>
+</html>
